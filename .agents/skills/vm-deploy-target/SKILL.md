@@ -291,7 +291,7 @@ the artifact streams in:
   image resolves via `resolveBuilderImage`. Unknown builders honor `--skip-incompatible`.
 
 This is what makes the full charly-cachyos stack — including the npm-builder AI CLIs
-(`claude-code`, `codex`, `gemini`, `oracle`, `forgecode`) — install on a VM.
+(`claude-code`, `codex`) — install on a VM.
 
 ## RebootStep — only the vm deploy reboots
 
