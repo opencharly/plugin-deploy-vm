@@ -314,6 +314,11 @@ var resolvePriorVmState = func(ctx context.Context, exec *sdk.Executor, domainID
 	return loaderkit.ResolveVmStateViaExecutor(ctx, exec, domainID)
 }
 
+// loadVmHostDeployConfig is the per-host local-document read resolveRecordedPublication uses: the
+// one plugin-side reader every deploy plugin uses. A package var so a test can stand in a recorded
+// document without the host loader behind a reverse channel.
+var loadVmHostDeployConfig = loaderkit.LoadHostDeployConfigViaExecutor
+
 // errNoSshPublication refuses a vm deploy whose ssh port nothing can realize: no recorded `ssh`
 // publication, and no auto-boot `vm create` to realize one.
 var errNoSshPublication = errors.New("has no recorded ssh publication and auto-boot is disabled")
@@ -341,7 +346,7 @@ func vmSshPortPlan(recorded map[string]spec.PublicationRecord, willAutoBoot, dry
 // writer) — PLUGIN-SIDE through the same loader-backed read as resolvePriorVmState, for the same
 // reason (this plugin is out-of-process). Its decision is vmSshPortPlan (tested); this is the read.
 func resolveRecordedPublication(ctx context.Context, exec *sdk.Executor, domainID string) (map[string]spec.PublicationRecord, error) {
-	dc, err := loaderkit.LoadHostDeployConfigViaExecutor(ctx, exec)
+	dc, err := loadVmHostDeployConfig(ctx, exec)
 	if err != nil {
 		return nil, err
 	}
@@ -580,7 +585,7 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	//
 	// The old skip (deferToAutoBoot) conflated two different questions — "who ALLOCATES the port"
 	// and "who WRITES the stanza". Only the first depends on whether a port is persisted.
-	if shouldPublishStanza(deferToAutoBoot, createdByAutoBoot) {
+	if shouldPublishStanza(sshPort, deferToAutoBoot, createdByAutoBoot) {
 		if err := kit.WriteVmSshStanza(host.Home, kit.VmSshStanza{
 			Alias:          in.Alias,
 			Hostname:       "127.0.0.1",
@@ -915,9 +920,11 @@ func marshalReply(v any) (*pb.InvokeReply, error) {
 // but actually meant "skip when no port is persisted yet", and those diverge on every rebuild.
 //
 // The rule: `vm create` is the AUTHORITY on the stanza. prepare-venue writes it only when
-// `vm create` is not going to — never after it.
-func shouldPublishStanza(deferToAutoBoot, createdByAutoBoot bool) bool {
-	return !deferToAutoBoot && !createdByAutoBoot
+// `vm create` is not going to — never after it — and only for a KNOWN port: the deployment's
+// recorded `ssh` publication (D-PUB-3). A dry run with no record knows no port, and a stanza
+// with `Port 0` would point `ssh <alias>` at nothing.
+func shouldPublishStanza(sshPort int, deferToAutoBoot, createdByAutoBoot bool) bool {
+	return sshPort > 0 && !deferToAutoBoot && !createdByAutoBoot
 }
 
 // knownHostsPathFor decides which known_hosts file this VM's managed ssh alias records into.

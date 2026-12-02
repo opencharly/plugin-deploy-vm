@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/opencharly/sdk"
+	"github.com/opencharly/sdk/deploykit"
 	pb "github.com/opencharly/spec/proto"
 	"github.com/opencharly/spec/spec"
 	"google.golang.org/grpc"
@@ -435,5 +436,36 @@ func TestVmSshPortPlan(t *testing.T) {
 				t.Fatalf("vmSshPortPlan() = (%d, %v, %v), want (%d, %v, refusal=%v)", port, deferred, err, tc.wantPort, tc.wantDefer, tc.wantRefusal)
 			}
 		})
+	}
+}
+
+// TestResolveRecordedPublication drives the real reader over a stood-in local document. It must
+// return the entry's recorded publications for the domain identity it is asked about (keyed by
+// that identity, not the vm entity), nothing for a domain with no entry, and the loader's error
+// for a document that does not load, never a silent empty record (which would make
+// prepare-venue defer to auto-boot on a VM that is already running).
+func TestResolveRecordedPublication(t *testing.T) {
+	prev := loadVmHostDeployConfig
+	t.Cleanup(func() { loadVmHostDeployConfig = prev })
+	ssh := spec.PublicationRecord{Address: "127.0.0.1", Port: 41022, Mode: "derived"}
+	loadVmHostDeployConfig = func(context.Context, *sdk.Executor) (*deploykit.DeployConfig, error) {
+		return &deploykit.DeployConfig{Deploy: map[string]spec.DeployNode{
+			"check-charly-vm": {Target: "vm", From: "eval-vm", Publication: map[string]spec.PublicationRecord{"ssh": ssh}},
+			"eval-vm":         {Target: "vm", Publication: map[string]spec.PublicationRecord{"ssh": {Port: 49999}}},
+		}}, nil
+	}
+	ex := sdk.NewInProcExecutor(&fakeExecutorServiceClient{})
+	got, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm")
+	if err != nil || got["ssh"] != ssh {
+		t.Fatalf("resolveRecordedPublication(check-charly-vm) = %+v, %v; want the deployment's own ssh record %+v", got, err, ssh)
+	}
+	if got, err := resolveRecordedPublication(context.Background(), ex, "never-deployed"); err != nil || len(got) != 0 {
+		t.Fatalf("a domain with no entry: got %+v, %v; want no record and no error", got, err)
+	}
+	loadVmHostDeployConfig = func(context.Context, *sdk.Executor) (*deploykit.DeployConfig, error) {
+		return nil, errors.New("the per-host local document does not load")
+	}
+	if _, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm"); err == nil {
+		t.Fatal("a document that does not load must surface its error, got nil")
 	}
 }
