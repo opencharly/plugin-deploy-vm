@@ -189,7 +189,7 @@ from the executor), so the reverse ops run IN THE GUEST.
 | `candy/plugin-deploy-vm/` | the out-of-process `deploy:vm` plugin (the plan WALK via `kit.WalkPlans` over the guest `SSHExecutor`) |
 | `spec/exec/deploy_executor.go` | `DeployExecutor` interface (RunShell, Scp, Close) + `ShellExecutor` — local shell exec (used host-side for the builder-image step and `RunHostStep`) |
 | `spec/exec/deploy_executor_ssh.go` | `SSHExecutor` — ssh client with passt-friendly timeouts + WaitForSSH + WaitForCloudInit |
-| `sdk/deploykit/vm_deploy_state.go` + `plugin-vm/candy/plugin-vm/vm_util_copies.go` | VM-only deploy helpers (the former `charly/fleet_add_cmd_vm.go` is DELETED, K-wave 2): `vmshared.VmNameFromDeployName` (`spec/spec/vm_domain.go`), `resolveVmSshUser` / `resolveVmSshPort` (`plugin-vm/candy/plugin-vm/vm_util_copies.go`), `deploykit.SaveVmDeployState` / `deploykit.RemoveVmDeployEntry` (`sdk/deploykit/vm_deploy_state.go`) |
+| `sdk/deploykit/vm_deploy_state.go` + `plugin-vm/candy/plugin-vm/vm_util_copies.go` | VM-only deploy helpers (the former `charly/fleet_add_cmd_vm.go` is DELETED, K-wave 2): `vmshared.VmNameFromDeployName` (`spec/spec/vm_domain.go`), `resolveVmSshUser` (`plugin-vm/candy/plugin-vm/vm_util_copies.go`) / `realizeVmPublications` (`plugin-vm/candy/plugin-vm/vm_publish.go`), `deploykit.SaveVmDeployState` / `deploykit.RemoveVmDeployEntry` (`sdk/deploykit/vm_deploy_state.go`) |
 | `candy/plugin-vm/vm_create_orchestrate.go` | `VmCreateCmd.runVmSpecCreate` — prereq: VM must be created before deploy (the `command:vm` plugin; the backend-specific `runVmSpecCreateLibvirt`/`-Qemu` are in `vm_create_spec.go`) |
 
 ## DeployExecutor interface
@@ -231,7 +231,7 @@ inside the plugin** — the DELETED `lifecyclePrepareHook`/`vmLifecyclePrepare`
    `VmDeployState` are resolved directly (pure `sdk/deploykit` + `sdk/kit` +
    `sdk/vmshared` — the plugin is co-located on the host) into a
    `spec.LifecyclePrepareInput` the plugin builds and consumes ITSELF. The
-   `Alias`, `StateDir`, and `SSHPort` key off the per-deploy DOMAIN IDENTITY
+   `Alias`, `StateDir`, and the `ssh` publication key off the per-deploy DOMAIN IDENTITY
    (`charly-<VmDomainIdentity(deploy)>`, not the shared `kind:vm` entity), so
    sibling beds on one entity get distinct domains + state dirs +
    auto-allocated ports (P33); `Entity` still names the disk/spec source.
@@ -362,7 +362,6 @@ type VmDeployState struct {
     InstanceID              string                  // stable UUIDv4 cloud-init instance-id, pinned across re-renders
     DiskPath                string                  // absolute path to the qcow2 (may be a CoW overlay on a cached base)
     SeedIso                 string                  // NoCloud cidata ISO path (empty for bootc with injection disabled)
-    SSHPort                 int                     // host port forwarded to the guest's :22
     SSHUser                 string                  // guest account the deploy SSHes in as
     Backend                 string                  // "qemu" or "libvirt", pinned at first apply
     KeyInjectionResolved    *VmKeyInjectionResolved // resolved SSH key-injection plan
@@ -372,6 +371,11 @@ type VmDeployState struct {
     Ephemeral               *EphemeralRuntime       // transient run-state for an ephemeral VM
 }
 ```
+
+A VM's host ports — the guest's `ssh` among them — are not VM state: they are the deployment's
+`publication` record (DESIGN D-PUB-3), realized by `charly vm create` (plugin-vm's
+`realizeVmPublications`, the ONE writer) and read here by `resolveRecordedPublication`.
+
 
 Persisted in `~/.config/charly/charly.yml` as the `vm_state:` field on the VM's deploy entry (`DeployNode.VmState`). On a deploy the plugin returns the `VmDeployState` patch from `OpPrepareVenue`, and `candy/plugin-fleet`'s lifecycle dispatch (S3b) persists it via the generic `saveDeployState` (extended with `VmState` / `VmCrossRef`). Each `charly vm build` / `charly vm create` / `charly deploy add vm:<name>` iteration updates the relevant fields. `charly deploy del vm:<name>` preserves the state (so re-adding picks up InstanceID etc.) unless `--purge` is passed.
 

@@ -61,12 +61,12 @@ func (f *fakeExecutorServiceClient) InvokeProvider(ctx context.Context, in *pb.I
 // prior-state read must return a NON-EMPTY VmDeployState rather than silently degrading. Since
 // K-wave 2 cone R2 bank D the read is PLUGIN-SIDE (resolvePriorVmState → loaderkit.ResolveVmStateViaExecutor
 // — the "config-resolve" HostBuild seam is DELETED); the seam var is stubbed here to return a
-// real persisted SSHPort/DiskPath and the assertion requires it to come through — the same
+// real persisted InstanceID/DiskPath and the assertion requires it to come through — the same
 // regression guard, applied to the caller's use of the resolved state.
 func TestResolvePriorVmState_ReadsNonEmptyOutOfProcess(t *testing.T) {
 	prev := resolvePriorVmState
 	resolvePriorVmState = func(context.Context, *sdk.Executor, string) (*spec.VmDeployState, error) {
-		return &spec.VmDeployState{SSHPort: 2244, DiskPath: "/tmp/disk.qcow2"}, nil
+		return &spec.VmDeployState{InstanceID: "iid-2244", DiskPath: "/tmp/disk.qcow2"}, nil
 	}
 	t.Cleanup(func() { resolvePriorVmState = prev })
 	ex := sdk.NewInProcExecutor(&fakeExecutorServiceClient{})
@@ -78,8 +78,8 @@ func TestResolvePriorVmState_ReadsNonEmptyOutOfProcess(t *testing.T) {
 	if got == nil {
 		t.Fatal("resolvePriorVmState() = nil, want a non-empty VmDeployState")
 	}
-	if got.SSHPort != 2244 {
-		t.Errorf("resolvePriorVmState().SSHPort = %d, want 2244", got.SSHPort)
+	if got.InstanceID != "iid-2244" {
+		t.Errorf("resolvePriorVmState().InstanceID = %q, want iid-2244", got.InstanceID)
 	}
 	if got.DiskPath != "/tmp/disk.qcow2" {
 		t.Errorf("resolvePriorVmState().DiskPath = %q, want /tmp/disk.qcow2", got.DiskPath)
@@ -115,7 +115,6 @@ func TestDispatchVmEphemeralTeardown_InvokesDeployProviderWhenEphemeral(t *testi
 	prev := resolvePriorVmState
 	resolvePriorVmState = func(context.Context, *sdk.Executor, string) (*spec.VmDeployState, error) {
 		return &spec.VmDeployState{
-			SSHPort:   12345,
 			Ephemeral: &spec.EphemeralRuntime{ID: "test-id", Status: "active", DeployAddress: "check-sidecar-pod.check-sidecar-pod-ephvm"},
 		}, nil
 	}
@@ -161,7 +160,7 @@ func TestDispatchVmEphemeralTeardown_InvokesDeployProviderWhenEphemeral(t *testi
 func TestDispatchVmEphemeralTeardown_NoEphemeral_SkipsDispatch(t *testing.T) {
 	prev := resolvePriorVmState
 	resolvePriorVmState = func(context.Context, *sdk.Executor, string) (*spec.VmDeployState, error) {
-		return &spec.VmDeployState{SSHPort: 12345}, nil
+		return &spec.VmDeployState{InstanceID: "iid-12345"}, nil
 	}
 	t.Cleanup(func() { resolvePriorVmState = prev })
 	fake := &fakeExecutorServiceClient{}
@@ -407,5 +406,27 @@ func TestPrepareVenueDoesNotWaitOnGuestAgent(t *testing.T) {
 	}
 	if scanned == 0 {
 		t.Fatal("no non-test Go files scanned — the glob or layout changed")
+	}
+}
+
+// resolveRecordedPublication reads the deploy's realized publications (D-PUB-3) through its seam,
+// which vmPrepareVenue stubs exactly like resolvePriorVmState; a read error surfaces, never a
+// silent empty record that would make prepare-venue defer to auto-boot on a running VM.
+func TestResolveRecordedPublication_Seam(t *testing.T) {
+	prev := resolveRecordedPublication
+	resolveRecordedPublication = func(context.Context, *sdk.Executor, string) (map[string]spec.PublicationRecord, error) {
+		return map[string]spec.PublicationRecord{"ssh": {Address: "127.0.0.1", Port: 41022, Mode: "derived"}}, nil
+	}
+	t.Cleanup(func() { resolveRecordedPublication = prev })
+	ex := sdk.NewInProcExecutor(&fakeExecutorServiceClient{})
+	got, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm")
+	if err != nil || got["ssh"].Port != 41022 {
+		t.Fatalf("resolveRecordedPublication() = %+v %v, want ssh 41022", got, err)
+	}
+	resolveRecordedPublication = func(context.Context, *sdk.Executor, string) (map[string]spec.PublicationRecord, error) {
+		return nil, errors.New("read failed")
+	}
+	if _, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm"); err == nil {
+		t.Fatal("a read error must surface, got nil")
 	}
 }

@@ -101,7 +101,7 @@ func invokeLifecycle(ctx context.Context, req *pb.InvokeRequest) (*pb.InvokeRepl
 		// precedent (domainIdentity, the SAME identity the libvirt domain / disk overlay / ssh
 		// alias are keyed by). "entity" ships the SHARED kind:vm entity name separately —
 		// candy/plugin-kube's k3s_post.go still needs it (a DIFFERENT identity space) to resolve
-		// the entity's DECLARED network.port_forwards template.
+		// the deploy's authored node through its `from:` ref.
 		return marshalReply(map[string]string{"key": "vm:" + domainIdentity(p), "entity": vmEntity(p)})
 	case sdk.OpTeardownExecutor:
 		return marshalReply(spec.VenueDescriptor{Kind: "ssh", Host: kit.VmSshAlias(domainIdentity(p)), ConnectTimeout: 10})
@@ -298,7 +298,7 @@ func vmEntityForPrepare(node *spec.Deploy, name string) (string, error) {
 	return "", fmt.Errorf("vm deploy %q: no `vm:` cross-ref and key is not a legacy vm:<name> form", name)
 }
 
-// resolvePriorVmState reads a domain's persisted VmDeployState (instance-id, ssh_port, disk path)
+// resolvePriorVmState reads a domain's persisted VmDeployState (instance-id, disk path)
 // PLUGIN-SIDE via loaderkit.ResolveVmStateViaExecutor (K-wave 2 cone R2 bank D — the
 // "config-resolve" HostBuild seam is DELETED). A package var (test seam, same pattern as
 // resolveVmEntityForForwards in candy/plugin-kube) so the vmPrepareVenue + ephemeral-teardown
@@ -311,6 +311,19 @@ func vmEntityForPrepare(node *spec.Deploy, name string) (string, error) {
 // for an already-running VM.
 var resolvePriorVmState = func(ctx context.Context, exec *sdk.Executor, domainID string) (*spec.VmDeployState, error) {
 	return loaderkit.ResolveVmStateViaExecutor(ctx, exec, domainID)
+}
+
+// resolveRecordedPublication reads a domain's realized publications (D-PUB-3) — the per-host
+// entry's `publication` record, written by `vm create` (plugin-vm's realizeVmPublications, the ONE
+// writer) — PLUGIN-SIDE through the same loader-backed read as resolvePriorVmState, for the same
+// reason (this plugin is out-of-process). A package var (test seam).
+var resolveRecordedPublication = func(ctx context.Context, exec *sdk.Executor, domainID string) (map[string]spec.PublicationRecord, error) {
+	dc, err := loaderkit.LoadHostDeployConfigViaExecutor(ctx, exec)
+	if err != nil {
+		return nil, err
+	}
+	entry, _ := dc.LookupKey(domainID)
+	return entry.Publication, nil
 }
 
 // dispatchVmEphemeralTeardown runs the vm ephemeral-lifecycle teardown (F6 vm-lifecycle move,
@@ -440,7 +453,7 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	}
 	vm := *vmPtr
 
-	// Prior runtime state (instance-id, ssh_port, disk path) for idempotent reuse decisions — read
+	// Prior runtime state (instance-id, disk path) for idempotent reuse decisions — read
 	// PLUGIN-SIDE via resolvePriorVmState → loaderkit.ResolveVmStateViaExecutor (bed-robustness
 	// batch item 5's placement-dependent silent-no-op class; the config-resolve HostBuild seam is
 	// DELETED, K-wave 2 cone R2 bank D), NOT a direct deploykit.LoadDeployConfigForRead call. This
@@ -457,28 +470,21 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	if err != nil {
 		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: resolve prior deploy state: %w", err)
 	}
-	var persistedPort int
-	if vm.SSH != nil && vm.SSH.PortAuto && prior != nil {
-		persistedPort = prior.SSHPort
+	// The guest's ssh host port is the deployment's `ssh` publication (D-PUB-1). `vm create`
+	// (plugin-vm's realizeVmPublications, through the ONE sdk resolver under the deploy-config
+	// lock) is its SOLE realizer and recorder — the "ONE writer, ONE key" invariant this plugin's
+	// PrepareVenueReply.State omission documents below — so this function only READS the record.
+	// With no record yet, the port is unknown until auto-boot's `vm create` realizes it, so the
+	// pre-boot stanza write and reachability probe are skipped and `vm create`'s own
+	// publishVmSshAlias is the ONE stanza writer (WaitForSSH below resolves purely via the
+	// ssh-config ALIAS, never a cached port number). With no record and no auto-boot, nothing can
+	// realize the port, so the deploy is refused rather than guess one.
+	recorded, err := resolveRecordedPublication(ctx, exec, domainID)
+	if err != nil {
+		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: resolve recorded publications: %w", err)
 	}
+	sshPort := recorded["ssh"].Port
 
-	// R3/R4 (bed-robustness batch, item 2 — VM ssh-port dual-allocation race, confirmed real):
-	// `vm create` (candy/plugin-vm/vm_util_copies.go's resolveVmSshPort) is the SOLE authoritative
-	// allocator+persister for a domain's SSH port on a genuinely fresh domain (no persisted port
-	// yet) — its own resolve+persist+publish sequence is the ONE writer, matching the "ONE writer,
-	// ONE key" invariant this plugin's PrepareVenueReply.State omission already documents below.
-	// Previously this function ALSO allocated its own throwaway port here (via
-	// kit.ResolveVmSshPort with persistedPort=0) purely to pre-write an SSH-config stanza that
-	// auto-boot's `vm create` invocation would immediately overwrite with ITS OWN independently
-	// allocated port — two uncoordinated allocators picking possibly-DIFFERENT ports for the same
-	// resource, with the first allocation silently discarded. When auto-boot will run momentarily
-	// (PortAuto, no persisted port, autoboot not disabled), skip the pre-boot allocate+stanza-write
-	// entirely and let `vm create`'s own publishVmSshAlias be the ONE stanza writer — WaitForSSH
-	// below resolves purely via the ssh-config ALIAS (never a cached port number), so no re-read is
-	// needed afterward. A no-sleep, no-retry, single-allocator fix.
-	deferToAutoBoot := vm.SSH != nil && vm.SSH.PortAuto && persistedPort == 0
-
-	var sshPort int
 	var opts spec.LifecycleOpts
 	if len(p.Opts) > 0 {
 		if err := json.Unmarshal(p.Opts, &opts); err != nil {
@@ -486,22 +492,19 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 		}
 	}
 	willAutoBoot := !opts.DryRun && os.Getenv("CHARLY_DEPLOY_NO_AUTOBOOT") == ""
-	deferToAutoBoot = deferToAutoBoot && willAutoBoot
+	deferToAutoBoot := sshPort == 0 && willAutoBoot
+	if sshPort == 0 && !willAutoBoot && !opts.DryRun {
+		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: vm deploy %q has no recorded ssh publication and auto-boot is disabled — run `charly vm create %s --domain %s` first", domainID, entity, domainIdentity(p))
+	}
 	// Set when auto-boot actually ran `vm create`, which publishes the ssh stanza itself.
 	createdByAutoBoot := false
-	if !deferToAutoBoot {
-		sshPort, err = kit.ResolveVmSshPort(&vm, domainID, persistedPort)
-		if err != nil {
-			return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: resolve ssh port: %w", err)
-		}
-	}
 
 	stateDir := filepath.Join(vmStateBase(host.Home), "charly-"+domainID)
 	in := spec.LifecyclePrepareInput{
 		Entity:         entity,
 		VM:             &vm,
 		SSHUser:        vmshared.ResolveCloudInitSSHUser(&vm),
-		SSHPort:        sshPort,
+		Publication:    recorded,
 		Alias:          kit.VmSshAlias(domainID),
 		SSHKeyPath:     filepath.Join(stateDir, "id_ed25519"),
 		KnownHostsPath: knownHostsPathFor(vm.Source.Kind, stateDir),
@@ -518,7 +521,7 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	// skipped and auto-boot runs unconditionally; `vm create` performs the ONE ssh-port allocation.
 	if willAutoBoot {
 		reachable := false
-		addr := fmt.Sprintf("127.0.0.1:%d", in.SSHPort)
+		addr := fmt.Sprintf("127.0.0.1:%d", sshPort)
 		if !deferToAutoBoot {
 			if conn, derr := net.DialTimeout("tcp", addr, 2*time.Second); derr == nil {
 				reachable = true
@@ -560,7 +563,7 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 		if err := kit.WriteVmSshStanza(host.Home, kit.VmSshStanza{
 			Alias:          in.Alias,
 			Hostname:       "127.0.0.1",
-			Port:           in.SSHPort,
+			Port:           sshPort,
 			User:           in.SSHUser,
 			IdentityFile:   in.SSHKeyPath,
 			KnownHostsFile: in.KnownHostsPath,
