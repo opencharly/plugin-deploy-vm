@@ -409,24 +409,31 @@ func TestPrepareVenueDoesNotWaitOnGuestAgent(t *testing.T) {
 	}
 }
 
-// resolveRecordedPublication reads the deploy's realized publications (D-PUB-3) through its seam,
-// which vmPrepareVenue stubs exactly like resolvePriorVmState; a read error surfaces, never a
-// silent empty record that would make prepare-venue defer to auto-boot on a running VM.
-func TestResolveRecordedPublication_Seam(t *testing.T) {
-	prev := resolveRecordedPublication
-	resolveRecordedPublication = func(context.Context, *sdk.Executor, string) (map[string]spec.PublicationRecord, error) {
-		return map[string]spec.PublicationRecord{"ssh": {Address: "127.0.0.1", Port: 41022, Mode: "derived"}}, nil
+// TestVmSshPortPlan pins prepare-venue's ssh-port decision over the recorded publications
+// (D-PUB-3): a recorded `ssh` publication is used as is; with none, auto-boot's `vm create`
+// realizes it; with none and auto-boot disabled the deploy is refused; a dry run does neither.
+func TestVmSshPortPlan(t *testing.T) {
+	recorded := map[string]spec.PublicationRecord{"ssh": {Address: "127.0.0.1", Port: 41022, Mode: "derived"}}
+	cases := []struct {
+		name                   string
+		recorded               map[string]spec.PublicationRecord
+		willAutoBoot, dryRun   bool
+		wantPort               int
+		wantDefer, wantRefusal bool
+	}{
+		{name: "recorded ssh is used, auto-boot on", recorded: recorded, willAutoBoot: true, wantPort: 41022},
+		{name: "recorded ssh is used, auto-boot off", recorded: recorded, wantPort: 41022},
+		{name: "no record defers to auto-boot", recorded: nil, willAutoBoot: true, wantDefer: true},
+		{name: "a record without ssh defers to auto-boot", recorded: map[string]spec.PublicationRecord{"http": {Port: 41080}}, willAutoBoot: true, wantDefer: true},
+		{name: "no record and no auto-boot is refused", recorded: nil, wantRefusal: true},
+		{name: "a dry run neither defers nor refuses", recorded: nil, dryRun: true},
 	}
-	t.Cleanup(func() { resolveRecordedPublication = prev })
-	ex := sdk.NewInProcExecutor(&fakeExecutorServiceClient{})
-	got, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm")
-	if err != nil || got["ssh"].Port != 41022 {
-		t.Fatalf("resolveRecordedPublication() = %+v %v, want ssh 41022", got, err)
-	}
-	resolveRecordedPublication = func(context.Context, *sdk.Executor, string) (map[string]spec.PublicationRecord, error) {
-		return nil, errors.New("read failed")
-	}
-	if _, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm"); err == nil {
-		t.Fatal("a read error must surface, got nil")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			port, deferred, err := vmSshPortPlan(tc.recorded, tc.willAutoBoot, tc.dryRun)
+			if port != tc.wantPort || deferred != tc.wantDefer || errors.Is(err, errNoSshPublication) != tc.wantRefusal || (err != nil && !tc.wantRefusal) {
+				t.Fatalf("vmSshPortPlan() = (%d, %v, %v), want (%d, %v, refusal=%v)", port, deferred, err, tc.wantPort, tc.wantDefer, tc.wantRefusal)
+			}
+		})
 	}
 }

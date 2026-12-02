@@ -3,6 +3,7 @@ package deployvm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -313,11 +314,33 @@ var resolvePriorVmState = func(ctx context.Context, exec *sdk.Executor, domainID
 	return loaderkit.ResolveVmStateViaExecutor(ctx, exec, domainID)
 }
 
+// errNoSshPublication refuses a vm deploy whose ssh port nothing can realize: no recorded `ssh`
+// publication, and no auto-boot `vm create` to realize one.
+var errNoSshPublication = errors.New("has no recorded ssh publication and auto-boot is disabled")
+
+// vmSshPortPlan decides prepare-venue's ssh port from the deployment's recorded publications
+// (D-PUB-3): a recorded `ssh` publication is used as is; with none, auto-boot's `vm create`
+// realizes it (deferToAutoBoot); with none and no auto-boot, the deploy is refused. A dry run
+// neither defers nor refuses.
+func vmSshPortPlan(recorded map[string]spec.PublicationRecord, willAutoBoot, dryRun bool) (sshPort int, deferToAutoBoot bool, err error) {
+	sshPort = recorded["ssh"].Port
+	if sshPort != 0 {
+		return sshPort, false, nil
+	}
+	if willAutoBoot {
+		return 0, true, nil
+	}
+	if !dryRun {
+		return 0, false, errNoSshPublication
+	}
+	return 0, false, nil
+}
+
 // resolveRecordedPublication reads a domain's realized publications (D-PUB-3) — the per-host
 // entry's `publication` record, written by `vm create` (plugin-vm's realizeVmPublications, the ONE
 // writer) — PLUGIN-SIDE through the same loader-backed read as resolvePriorVmState, for the same
-// reason (this plugin is out-of-process). A package var (test seam).
-var resolveRecordedPublication = func(ctx context.Context, exec *sdk.Executor, domainID string) (map[string]spec.PublicationRecord, error) {
+// reason (this plugin is out-of-process). Its decision is vmSshPortPlan (tested); this is the read.
+func resolveRecordedPublication(ctx context.Context, exec *sdk.Executor, domainID string) (map[string]spec.PublicationRecord, error) {
 	dc, err := loaderkit.LoadHostDeployConfigViaExecutor(ctx, exec)
 	if err != nil {
 		return nil, err
@@ -470,7 +493,7 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	if err != nil {
 		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: resolve prior deploy state: %w", err)
 	}
-	// The guest's ssh host port is the deployment's `ssh` publication (D-PUB-1). `vm create`
+	// The guest's ssh host port is the deployment's `ssh` publication (D-PUB-3). `vm create`
 	// (plugin-vm's realizeVmPublications, through the ONE sdk resolver under the deploy-config
 	// lock) is its SOLE realizer and recorder — the "ONE writer, ONE key" invariant this plugin's
 	// PrepareVenueReply.State omission documents below — so this function only READS the record.
@@ -483,8 +506,6 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	if err != nil {
 		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: resolve recorded publications: %w", err)
 	}
-	sshPort := recorded["ssh"].Port
-
 	var opts spec.LifecycleOpts
 	if len(p.Opts) > 0 {
 		if err := json.Unmarshal(p.Opts, &opts); err != nil {
@@ -492,9 +513,9 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 		}
 	}
 	willAutoBoot := !opts.DryRun && os.Getenv("CHARLY_DEPLOY_NO_AUTOBOOT") == ""
-	deferToAutoBoot := sshPort == 0 && willAutoBoot
-	if sshPort == 0 && !willAutoBoot && !opts.DryRun {
-		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: vm deploy %q has no recorded ssh publication and auto-boot is disabled — run `charly vm create %s --domain %s` first", domainID, entity, domainIdentity(p))
+	sshPort, deferToAutoBoot, err := vmSshPortPlan(recorded, willAutoBoot, opts.DryRun)
+	if err != nil {
+		return nil, fmt.Errorf("plugin-deploy-vm prepare-venue: vm deploy %q %w — run `charly vm create %s --domain %s` first", domainID, err, entity, domainIdentity(p))
 	}
 	// Set when auto-boot actually ran `vm create`, which publishes the ssh stanza itself.
 	createdByAutoBoot := false
