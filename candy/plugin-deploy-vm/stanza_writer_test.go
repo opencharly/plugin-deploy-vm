@@ -16,6 +16,7 @@ import (
 func TestShouldPublishStanza(t *testing.T) {
 	cases := []struct {
 		name                           string
+		sshPort                        int // -1: no recorded publication (the port is unknown); else a recorded one
 		deferToAutoBoot, createdByAuto bool
 		want                           bool
 		why                            string
@@ -37,13 +38,22 @@ func TestShouldPublishStanza(t *testing.T) {
 			why: "nobody else will publish it, so prepare-venue must",
 		},
 		{
-			name:            "auto-boot disabled entirely (DryRun / CHARLY_DEPLOY_NO_AUTOBOOT)",
+			name:            "auto-boot disabled entirely (DryRun / CHARLY_DEPLOY_NO_AUTOBOOT), port recorded",
 			deferToAutoBoot: false, createdByAuto: false, want: true,
 			why: "no vm create exists on this path at all",
 		},
+		{
+			name:    "a dry run with NO recorded ssh publication — the port is unknown",
+			sshPort: -1, deferToAutoBoot: false, createdByAuto: false, want: false,
+			why: "vmSshPortPlan returns port 0 here; a stanza with Port 0 would point `ssh <alias>` at nothing",
+		},
 	}
 	for _, c := range cases {
-		if got := shouldPublishStanza(c.deferToAutoBoot, c.createdByAuto); got != c.want {
+		port := 41022 // a recorded publication, unless the case says the port is unknown
+		if c.sshPort < 0 {
+			port = 0
+		}
+		if got := shouldPublishStanza(port, c.deferToAutoBoot, c.createdByAuto); got != c.want {
 			t.Errorf("%s: got %v, want %v — %s", c.name, got, c.want, c.why)
 		}
 	}
@@ -54,7 +64,7 @@ func TestShouldPublishStanza(t *testing.T) {
 // property the defect violated, and it is the one a future edit is most likely to lose.
 func TestPrepareVenueNeverWritesAfterVmCreate(t *testing.T) {
 	for _, deferToAutoBoot := range []bool{true, false} {
-		if shouldPublishStanza(deferToAutoBoot, true) {
+		if shouldPublishStanza(41022, deferToAutoBoot, true) {
 			t.Errorf("deferToAutoBoot=%v: prepare-venue would write the stanza AFTER `vm create` "+
 				"published it, discarding the known-hosts policy only vm create knows "+
 				"(an iso guest must record no host key). That is the measured defect.",
@@ -66,7 +76,7 @@ func TestPrepareVenueNeverWritesAfterVmCreate(t *testing.T) {
 // The complementary invariant, so the fix cannot be "never write": when `vm create` did NOT
 // run and nothing is deferred to it, prepare-venue is the only writer and must act.
 func TestPrepareVenueWritesWhenNothingElseWill(t *testing.T) {
-	if !shouldPublishStanza(false, false) {
+	if !shouldPublishStanza(41022, false, false) {
 		t.Fatal("no `vm create` ran and nothing was deferred to it, so prepare-venue is the only " +
 			"writer — skipping here would leave `ssh <alias>` unresolvable")
 	}

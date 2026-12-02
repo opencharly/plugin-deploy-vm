@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/opencharly/sdk"
+	"github.com/opencharly/sdk/deploykit"
 	pb "github.com/opencharly/spec/proto"
 	"github.com/opencharly/spec/spec"
 	"google.golang.org/grpc"
@@ -61,12 +62,12 @@ func (f *fakeExecutorServiceClient) InvokeProvider(ctx context.Context, in *pb.I
 // prior-state read must return a NON-EMPTY VmDeployState rather than silently degrading. Since
 // K-wave 2 cone R2 bank D the read is PLUGIN-SIDE (resolvePriorVmState → loaderkit.ResolveVmStateViaExecutor
 // — the "config-resolve" HostBuild seam is DELETED); the seam var is stubbed here to return a
-// real persisted SSHPort/DiskPath and the assertion requires it to come through — the same
+// real persisted InstanceID/DiskPath and the assertion requires it to come through — the same
 // regression guard, applied to the caller's use of the resolved state.
 func TestResolvePriorVmState_ReadsNonEmptyOutOfProcess(t *testing.T) {
 	prev := resolvePriorVmState
 	resolvePriorVmState = func(context.Context, *sdk.Executor, string) (*spec.VmDeployState, error) {
-		return &spec.VmDeployState{SSHPort: 2244, DiskPath: "/tmp/disk.qcow2"}, nil
+		return &spec.VmDeployState{InstanceID: "iid-2244", DiskPath: "/tmp/disk.qcow2"}, nil
 	}
 	t.Cleanup(func() { resolvePriorVmState = prev })
 	ex := sdk.NewInProcExecutor(&fakeExecutorServiceClient{})
@@ -78,8 +79,8 @@ func TestResolvePriorVmState_ReadsNonEmptyOutOfProcess(t *testing.T) {
 	if got == nil {
 		t.Fatal("resolvePriorVmState() = nil, want a non-empty VmDeployState")
 	}
-	if got.SSHPort != 2244 {
-		t.Errorf("resolvePriorVmState().SSHPort = %d, want 2244", got.SSHPort)
+	if got.InstanceID != "iid-2244" {
+		t.Errorf("resolvePriorVmState().InstanceID = %q, want iid-2244", got.InstanceID)
 	}
 	if got.DiskPath != "/tmp/disk.qcow2" {
 		t.Errorf("resolvePriorVmState().DiskPath = %q, want /tmp/disk.qcow2", got.DiskPath)
@@ -115,7 +116,6 @@ func TestDispatchVmEphemeralTeardown_InvokesDeployProviderWhenEphemeral(t *testi
 	prev := resolvePriorVmState
 	resolvePriorVmState = func(context.Context, *sdk.Executor, string) (*spec.VmDeployState, error) {
 		return &spec.VmDeployState{
-			SSHPort:   12345,
 			Ephemeral: &spec.EphemeralRuntime{ID: "test-id", Status: "active", DeployAddress: "check-sidecar-pod.check-sidecar-pod-ephvm"},
 		}, nil
 	}
@@ -161,7 +161,7 @@ func TestDispatchVmEphemeralTeardown_InvokesDeployProviderWhenEphemeral(t *testi
 func TestDispatchVmEphemeralTeardown_NoEphemeral_SkipsDispatch(t *testing.T) {
 	prev := resolvePriorVmState
 	resolvePriorVmState = func(context.Context, *sdk.Executor, string) (*spec.VmDeployState, error) {
-		return &spec.VmDeployState{SSHPort: 12345}, nil
+		return &spec.VmDeployState{InstanceID: "iid-12345"}, nil
 	}
 	t.Cleanup(func() { resolvePriorVmState = prev })
 	fake := &fakeExecutorServiceClient{}
@@ -407,5 +407,65 @@ func TestPrepareVenueDoesNotWaitOnGuestAgent(t *testing.T) {
 	}
 	if scanned == 0 {
 		t.Fatal("no non-test Go files scanned — the glob or layout changed")
+	}
+}
+
+// TestVmSshPortPlan pins prepare-venue's ssh-port decision over the recorded publications
+// (D-PUB-3): a recorded `ssh` publication is used as is; with none, auto-boot's `vm create`
+// realizes it; with none and auto-boot disabled the deploy is refused; a dry run does neither.
+func TestVmSshPortPlan(t *testing.T) {
+	recorded := map[string]spec.PublicationRecord{"ssh": {Address: "127.0.0.1", Port: 41022, Mode: "derived"}}
+	cases := []struct {
+		name                   string
+		recorded               map[string]spec.PublicationRecord
+		willAutoBoot, dryRun   bool
+		wantPort               int
+		wantDefer, wantRefusal bool
+	}{
+		{name: "recorded ssh is used, auto-boot on", recorded: recorded, willAutoBoot: true, wantPort: 41022},
+		{name: "recorded ssh is used, auto-boot off", recorded: recorded, wantPort: 41022},
+		{name: "no record defers to auto-boot", recorded: nil, willAutoBoot: true, wantDefer: true},
+		{name: "a record without ssh defers to auto-boot", recorded: map[string]spec.PublicationRecord{"http": {Port: 41080}}, willAutoBoot: true, wantDefer: true},
+		{name: "no record and no auto-boot is refused", recorded: nil, wantRefusal: true},
+		{name: "a dry run neither defers nor refuses", recorded: nil, dryRun: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			port, deferred, err := vmSshPortPlan(tc.recorded, tc.willAutoBoot, tc.dryRun)
+			if port != tc.wantPort || deferred != tc.wantDefer || errors.Is(err, errNoSshPublication) != tc.wantRefusal || (err != nil && !tc.wantRefusal) {
+				t.Fatalf("vmSshPortPlan() = (%d, %v, %v), want (%d, %v, refusal=%v)", port, deferred, err, tc.wantPort, tc.wantDefer, tc.wantRefusal)
+			}
+		})
+	}
+}
+
+// TestResolveRecordedPublication drives the real reader over a stood-in local document. It must
+// return the entry's recorded publications for the domain identity it is asked about (keyed by
+// that identity, not the vm entity), nothing for a domain with no entry, and the loader's error
+// for a document that does not load, never a silent empty record (which would make
+// prepare-venue defer to auto-boot on a VM that is already running).
+func TestResolveRecordedPublication(t *testing.T) {
+	prev := loadVmHostDeployConfig
+	t.Cleanup(func() { loadVmHostDeployConfig = prev })
+	ssh := spec.PublicationRecord{Address: "127.0.0.1", Port: 41022, Mode: "derived"}
+	loadVmHostDeployConfig = func(context.Context, *sdk.Executor) (*deploykit.DeployConfig, error) {
+		return &deploykit.DeployConfig{Deploy: map[string]spec.DeployNode{
+			"check-charly-vm": {Target: "vm", From: "eval-vm", Publication: map[string]spec.PublicationRecord{"ssh": ssh}},
+			"eval-vm":         {Target: "vm", Publication: map[string]spec.PublicationRecord{"ssh": {Port: 49999}}},
+		}}, nil
+	}
+	ex := sdk.NewInProcExecutor(&fakeExecutorServiceClient{})
+	got, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm")
+	if err != nil || got["ssh"] != ssh {
+		t.Fatalf("resolveRecordedPublication(check-charly-vm) = %+v, %v; want the deployment's own ssh record %+v", got, err, ssh)
+	}
+	if got, err := resolveRecordedPublication(context.Background(), ex, "never-deployed"); err != nil || len(got) != 0 {
+		t.Fatalf("a domain with no entry: got %+v, %v; want no record and no error", got, err)
+	}
+	loadVmHostDeployConfig = func(context.Context, *sdk.Executor) (*deploykit.DeployConfig, error) {
+		return nil, errors.New("the per-host local document does not load")
+	}
+	if _, err := resolveRecordedPublication(context.Background(), ex, "check-charly-vm"); err == nil {
+		t.Fatal("a document that does not load must surface its error, got nil")
 	}
 }
