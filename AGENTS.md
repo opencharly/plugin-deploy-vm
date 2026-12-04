@@ -23,7 +23,7 @@ Canonical files:
   `iso_sudo_bootstrap.go` — the ISO bootstrap helpers.
 - `candy/plugin-deploy-vm/schema/vm.cue` — the self-contained `#DeployVMPlugin`.
 - `charly.yml` — the root project manifest (`discover: candy`).
-- `.github/workflows/tag-on-merge.yml` — CalVer tag + `CHANGELOG/` on merge.
+- `.github/workflows/tag-on-merge.yml` — the CalVer tag at every merge commit.
 - `README.md` — user overview only; never agent guidance.
 
 ## Load these skills first (R0)
@@ -67,8 +67,8 @@ Canonical files:
 - PR-only. Every change lands through a pull request; the org-required
   `charly/pr-validator` validates the diff and body and arms native auto-merge on
   PASS. Direct pushes to `main` are blocked.
-- History lives in `CHANGELOG/` (written by `tag-on-merge` at merge time); the PR
-  body IS the changelog.
+- History is `git log`: one squash commit per PR, whose message is the PR title and
+  body, at its CalVer tag.
 - The authoritative rulebook is the umbrella `AGENTS.md` in
   `opencharly/opencharly` and `charly/AGENTS.md` in the charly repo. Do not
   restate its rules here.
