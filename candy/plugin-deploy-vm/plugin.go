@@ -2,8 +2,7 @@
 // deploy SUBSTRATE — `target: vm` (a deployment applied INSIDE a running VM over SSH).
 // It is the vm-substrate sibling of candy/plugin-deploy-local: charly host-builds it and
 // serves it OUT-OF-PROCESS over go-plugin gRPC (LocalTransport), then the generic
-// pluginDeployTarget (charly core, S3b — see CHANGELOG/2026.203.0212.md for the migration
-// this replaced) reaches it via candy/plugin-fleet's Invoke(OpDeployDispatch) →
+// pluginDeployTarget (charly core, S3b) reaches it via candy/plugin-fleet's Invoke(OpDeployDispatch) →
 // sdk.Executor.InvokeProvider, which Invokes it (OpExecute) with the deployment's InstallPlan
 // VIEWS + a venue descriptor, and the host's executor served on the broker — for vm the GUEST
 // SSHExecutor THIS PLUGIN's OWN venue lifecycle (lifecycle.go's PrepareVenue) built after
