@@ -71,8 +71,8 @@ var _ kit.DeployExecutor = (*sdk.Executor)(nil)
 
 // walkOpts runs the guest walk under the deploy's own options (#DeployVenue.opts): every host
 // step the walk hands back — LocalPkgInstall, SystemPackages, Builder — honours the flags the
-// deploy was started with. Without them a check bed's VM installed the PUBLISHED charly package
-// instead of the build under test. A venue with no options walks with none.
+// deploy was started with, so a check bed's VM installs the build under test rather than the
+// published package. A venue with no options walks with none.
 func walkOpts(venue spec.DeployVenue) kit.WalkOpts {
 	if venue.Opts == nil {
 		return kit.WalkOpts{}

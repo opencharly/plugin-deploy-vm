@@ -7,8 +7,7 @@ import (
 
 // The host marshals spec.DeployTargetRebuildOpts in its wire form; the rebuild reads it with the
 // same type, so `charly update --build` rebuilds the disk and a check bed's update re-applies as
-// the bed's own deploy. Before, the rebuild decoded CamelCase keys the host never writes, so both
-// flags were always false.
+// the bed's own deploy. A CamelCase key set, which the host never writes, is not read.
 func TestRebuildReadsTheHostsOptions(t *testing.T) {
 	ropts, err := decodeRebuildOpts([]byte(`{"rebuild_image":true,"dev_local_pkg":true}`))
 	if err != nil {
