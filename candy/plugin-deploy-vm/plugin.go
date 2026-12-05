@@ -42,6 +42,7 @@ import (
 	"github.com/opencharly/sdk"
 	"github.com/opencharly/sdk/kit"
 	pb "github.com/opencharly/spec/proto"
+	"github.com/opencharly/spec/spec"
 )
 
 //go:embed schema/*.cue
@@ -68,6 +69,17 @@ type provider struct{ pb.UnimplementedProviderServer }
 // surface — so the plugin hands its sdk.Executor straight to kit.WalkPlans (no adapter).
 var _ kit.DeployExecutor = (*sdk.Executor)(nil)
 
+// walkOpts runs the guest walk under the deploy's own options (#DeployVenue.opts): every host
+// step the walk hands back — LocalPkgInstall, SystemPackages, Builder — honours the flags the
+// deploy was started with. Without them a check bed's VM installed the PUBLISHED charly package
+// instead of the build under test. A venue with no options walks with none.
+func walkOpts(venue spec.DeployVenue) kit.WalkOpts {
+	if venue.Opts == nil {
+		return kit.WalkOpts{}
+	}
+	return kit.WalkOpts{Emit: spec.EmitOptsFromLifecycle(*venue.Opts)}
+}
+
 // Invoke applies the deployment INSIDE THE GUEST via the reverse channel + kit.WalkPlans,
 // then returns the combined teardown ops + ledger record.
 func (provider) Invoke(ctx context.Context, req *pb.InvokeRequest) (*pb.InvokeReply, error) {
@@ -91,7 +103,7 @@ func (provider) Invoke(ctx context.Context, req *pb.InvokeRequest) (*pb.InvokeRe
 		return nil, fmt.Errorf("plugin-deploy-vm: decode venue: %w", err)
 	}
 
-	reverseOps, err := kit.WalkPlans(ctx, exec, plans, kit.WalkOpts{})
+	reverseOps, err := kit.WalkPlans(ctx, exec, plans, walkOpts(venue))
 	if err != nil {
 		return nil, fmt.Errorf("plugin-deploy-vm: %w", err)
 	}

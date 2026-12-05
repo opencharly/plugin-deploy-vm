@@ -806,14 +806,9 @@ func vmStatus(ctx context.Context, exec *sdk.Executor, domain string) (*pb.Invok
 // candies (+ nested pods) via `charly deploy add <name>` — the path `charly update <vm-bed>` routes
 // through (the disposable bed's fresh-rebuild R10 gate). Each leg is a cli-seam `charly` subcommand.
 func vmRebuild(ctx context.Context, exec *sdk.Executor, p lifecycleParams) (*pb.InvokeReply, error) {
-	var ropts struct {
-		DryRun       bool `json:"DryRun"`
-		RebuildImage bool `json:"RebuildImage"`
-	}
-	if len(p.Opts) > 0 {
-		if err := json.Unmarshal(p.Opts, &ropts); err != nil {
-			return nil, fmt.Errorf("plugin-deploy-vm rebuild: decode opts: %w", err)
-		}
+	ropts, err := decodeRebuildOpts(p.Opts)
+	if err != nil {
+		return nil, err
 	}
 	entity := vmEntity(p)       // disk/spec SOURCE (the `vm build` arg + the create's entity positional)
 	domain := domainIdentity(p) // per-deploy DOMAIN IDENTITY (destroy/create/start THIS domain)
@@ -835,10 +830,32 @@ func vmRebuild(ctx context.Context, exec *sdk.Executor, p lifecycleParams) (*pb.
 	if _, err := vmCli(ctx, exec, false, false, "vm", "start", entity, "--domain", domain); err != nil {
 		return nil, err
 	}
-	if _, err := vmCli(ctx, exec, false, false, "deploy", "add", p.Name); err != nil {
+	if _, err := vmCli(ctx, exec, false, false, rebuildDeployAddArgs(p.Name, ropts)...); err != nil {
 		return nil, err
 	}
 	return marshalReply(struct{}{})
+}
+
+// decodeRebuildOpts reads the rebuild options the host sends — spec.DeployTargetRebuildOpts in
+// its wire form (`rebuild_image`, `dry_run`, `dev_local_pkg`, `tag`).
+func decodeRebuildOpts(raw []byte) (spec.DeployTargetRebuildOpts, error) {
+	var ropts spec.DeployTargetRebuildOpts
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &ropts); err != nil {
+			return ropts, fmt.Errorf("plugin-deploy-vm rebuild: decode opts: %w", err)
+		}
+	}
+	return ropts, nil
+}
+
+// rebuildDeployAddArgs re-applies the deployment after the domain is recreated; a check bed's
+// rebuild re-applies it as the bed's own deploy, so it installs the build under test again.
+func rebuildDeployAddArgs(name string, ropts spec.DeployTargetRebuildOpts) []string {
+	args := []string{"deploy", "add", name}
+	if ropts.DevLocalPkg {
+		args = append(args, "--dev-local-pkg")
+	}
+	return args
 }
 
 // vmPostTeardown removes the managed ssh-config stanza (host file I/O the co-located plugin does),
