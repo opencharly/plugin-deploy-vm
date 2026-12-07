@@ -58,7 +58,7 @@ func NewProvider() pb.ProviderServer { return &provider{} }
 // defining #DeployVMPlugin, embedded via schemaFS), served over Describe via
 // sdk.NewMeta → BuildCapabilities. There is NO schema-less plugin.
 func NewMeta() pb.PluginMetaServer {
-	return sdk.NewMeta(calver,
+	return sdk.NewMeta(
 		[]sdk.ProvidedCapability{{Class: "deploy", Word: "vm", InputDef: "", Lifecycle: true}},
 		schemaFS)
 }
