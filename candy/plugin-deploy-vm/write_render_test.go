@@ -9,14 +9,12 @@ import (
 	"github.com/opencharly/spec/spec"
 )
 
-// TestWalkPlans_WriteRenderIsPortable pins the portable machine-venue `write:` render
-// (opencharly/sdk#766, fixed in opencharly/sdk#767) from THIS plugin's entry point: the
-// plugin hands its executor straight to kit.WalkPlans, so a `write:` step must reach the
-// venue as `umask … && install -d … && cat > … <<'CHARLY_WRITE' && chmod …`, never as
-// `install -m… /dev/stdin …`. uutils coreutils (Ubuntu 26.04's default) rejects the
-// `/dev/stdin` form with ENOENT whenever the destination file already exists, so a
-// re-deploy of the same file dies at the write. Against the pre-bump sdk pin this test
-// fails on the `/dev/stdin` idiom.
+// TestWalkPlans_WriteRenderIsPortable pins the machine-venue `write:` render through this
+// plugin's entry point: the plugin hands its executor straight to kit.WalkPlans, so a
+// `write:` step must reach the venue as `umask … && install -d … && cat > … <<'CHARLY_WRITE'
+// && chmod …`, never as `install -m… /dev/stdin …`. uutils coreutils (Ubuntu 26.04's
+// default) rejects the `/dev/stdin` form with ENOENT whenever the destination file already
+// exists, so that form fails every re-deploy of the same file.
 func TestWalkPlans_WriteRenderIsPortable(t *testing.T) {
 	rec := &recordingExec{}
 	plans := []spec.InstallPlanView{{
