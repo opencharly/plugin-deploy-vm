@@ -586,7 +586,7 @@ func vmPrepareVenue(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	// The old skip (deferToAutoBoot) conflated two different questions — "who ALLOCATES the port"
 	// and "who WRITES the stanza". Only the first depends on whether a port is persisted.
 	if shouldPublishStanza(sshPort, deferToAutoBoot, createdByAutoBoot) {
-		if err := kit.WriteVmSshStanza(host.Home, kit.VmSshStanza{
+		if err := kit.WriteVmSshStanza(kit.VmSshStanza{
 			Alias:          in.Alias,
 			Hostname:       "127.0.0.1",
 			Port:           sshPort,
@@ -882,7 +882,7 @@ func vmPostTeardown(ctx context.Context, exec *sdk.Executor, p lifecycleParams, 
 	// hard-errors on an absent domain, and bestEffort swallows it).
 	_, _ = vmCli(ctx, exec, false, true, "vm", "destroy", vmEntity(p), "--domain", domain, "--keep-deploy", "--if-exists")
 
-	if remaining, err := kit.RemoveVmSshStanza(host.Home, kit.VmSshAlias(domain)); err != nil {
+	if remaining, err := kit.RemoveVmSshStanza(kit.VmSshAlias(domain)); err != nil {
 		fmt.Fprintf(os.Stderr, "note: ssh-config stanza cleanup: %v\n", err)
 	} else if remaining == 0 {
 		if err := kit.RemoveSshConfigInclude(host.Home); err != nil {
