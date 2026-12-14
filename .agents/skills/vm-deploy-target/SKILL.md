@@ -235,7 +235,7 @@ inside the plugin** — the DELETED `lifecyclePrepareHook`/`vmLifecyclePrepare`
    (`charly-<VmDomainIdentity(deploy)>`, not the shared `kind:vm` entity), so
    sibling beds on one entity get distinct domains + state dirs +
    auto-allocated ports (P33); `Entity` still names the disk/spec source.
-2. **Publish the managed ssh-config stanza** (`kit.WriteVmSshStanza`) for the VM alias + `kit.EnsureSshConfigInclude`.
+2. **Publish the managed ssh-config stanza** (`kit.WriteVmSshStanza`) for the VM alias into `ssh_config` in the configuration root; `kit.EnsureSshConfigInclude` adds its `Include` line.
 3. **Auto-boot** via `HostBuild("cli")`: TCP-probe the SSH port and, if unreachable, `charly vm build` + `charly vm create`. No-op in DryRun, when nested, and when `CHARLY_DEPLOY_NO_AUTOBOOT` is set.
 4. **Wait for SSH.** `kit.WaitForSSH` — polls `net.Dial` to `host:port` with exponential backoff (an injected poll), accommodating cold-boot VMs where cloud-init is provisioning sshd.
 5. **Wait for cloud-init + package lock** (cloud_image / cloud-init sources). `kit.WaitForCloudInit` polls `cloud-init status --wait`; `kit.WaitForPackageLock` waits for the package manager.
