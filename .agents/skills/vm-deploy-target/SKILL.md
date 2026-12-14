@@ -31,7 +31,7 @@ Step routing inside the walk (`kit.WalkPlans`):
   (host-side: builders run on the host's podman, artifacts scp into the guest).
 - **`RebootStep`** (a `reboot: true` kernel-module layer) — also driven over
   `RunHostStep`, where the HOST reboots the guest and waits for the
-  deterministic boot_id change.
+  deterministic boot_id change. A changed boot content drives the same step without a `reboot:`.
 
 Because `{{.Home}}` is resolved against the GUEST home host-side (the served
 executor's `ResolveHome` targets the guest), the plugin ships no substrate
@@ -293,18 +293,20 @@ the artifact streams in:
 This is what makes the full charly-cachyos stack — including the npm-builder AI CLIs
 (`claude-code`, `codex`) — install on a VM.
 
-## RebootStep — only the vm deploy reboots
+## The guest restarts when its boot content changed
 
-When a layer declares `reboot: true`, `BuildDeployPlan` appends a trailing
-`RebootStep`. Only the external `vm` deploy acts on it: the plugin drives it
-over `RunHostStep`, where the HOST reboots the guest (records the guest's
-`/proc/sys/kernel/random/boot_id`, fires `(sleep 1; systemctl reboot || reboot) &` (the `|| reboot` arm is what lets a non-systemd guest reboot at all) so the
-ssh session closes cleanly, then polls until SSH answers AND the boot_id has
-changed — deterministic, not a fixed sleep, so the still-up pre-reboot sshd
-can't be mistaken for "back up"). OCI/pod/kubernetes skip it; the external `local:`
-deploy skips + warns — it never reboots the operator host. This is what lets a
-kernel-module layer (e.g. the CachyOS `nvidia-driver` layer) load its module on
-a clean boot mid-deploy. See `/charly-internals:install-plan` RebootStep.
+After each candy the plugin digests what the guest boots from — kernels, initial RAM disks and
+boot-loader configuration under `/boot` and `/efi` (`boot_restart.go`). When the digest changed it
+drives the reboot over `RunHostStep`, before the next candy applies, so a candy that installs a
+kernel or regenerates the initramfs declares nothing. A candy that declares `reboot: true` gets the
+`RebootStep` `BuildDeployPlan` appends, and is not restarted twice.
+
+The HOST reboots the guest: it records `/proc/sys/kernel/random/boot_id`, fires
+`(sleep 1; systemctl reboot || reboot) &` so the ssh session closes cleanly (the `|| reboot` arm
+serves a non-systemd guest), then polls until SSH answers AND the boot_id changed, so the still-up
+pre-reboot sshd cannot be mistaken for "back up". OCI, pod and kubernetes targets have no machine
+to restart, and the `local:` deploy never reboots the operator host. See
+`/charly-internals:install-plan` RebootStep.
 
 ## Host→guest image transfer (`charly vm cp-box`)
 

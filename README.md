@@ -34,6 +34,9 @@ The plugin dials back through the SDK executor and hands the plans to the shared
   act-`Op` / `ExternalPlugin`) AND a `reboot: true` `RebootStep` it drives over
   the `RunHostStep` reverse leg (builders run on the host's podman and are scp'd
   into the guest; a reboot reboots the guest + waits for the `boot_id` change).
+- **A changed boot content restarts the guest by itself**: after each candy the plugin digests the
+  kernels, initial RAM disks and boot-loader configuration under `/boot` and `/efi`, and drives the
+  same reboot when they changed, so no candy asks for it.
 
 It returns the combined teardown ops the host records in the install ledger and
 replays at `charly deploy del` (record-and-replay).

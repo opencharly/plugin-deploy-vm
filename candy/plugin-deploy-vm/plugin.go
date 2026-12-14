@@ -103,7 +103,7 @@ func (provider) Invoke(ctx context.Context, req *pb.InvokeRequest) (*pb.InvokeRe
 		return nil, fmt.Errorf("plugin-deploy-vm: decode venue: %w", err)
 	}
 
-	reverseOps, err := kit.WalkPlans(ctx, exec, plans, walkOpts(venue))
+	reverseOps, err := walkWithBootRestart(ctx, exec, plans, walkOpts(venue))
 	if err != nil {
 		return nil, fmt.Errorf("plugin-deploy-vm: %w", err)
 	}
